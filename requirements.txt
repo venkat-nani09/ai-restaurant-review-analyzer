@@ -1,0 +1,5 @@
+streamlit
+google-genai
+ddgs
+pydantic
+python-dotenv
