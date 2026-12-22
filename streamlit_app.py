@@ -137,26 +137,26 @@ def analyze_single_review(text: str) -> dict:
 def lookup_restaurant_live(name: str, location: str) -> dict:
     snippets = []
     sources = []
-    with DDGS(timeout=10) as ddgs:
-        q = f"{name} {location} restaurant reviews zomato google"
-        for r in ddgs.text(q, max_results=6):
-            url = r.get("href") or ""
-            title = r.get("title") or ""
-            body = r.get("body") or ""
-            if body:
-                snippets.append(f"Title: {title}\nURL: {url}\nSnippet: {body}")
-            if url.startswith("http") and url not in sources:
-                sources.append(url)
+    used_web = False
 
-    if not snippets:
-        return RestaurantReport(
-            found=False,
-            message="Restaurant not found. Please copy and paste the exact restaurant name from Google Maps or Google Search.",
-            sources=[],
-        ).model_dump()
+    try:
+        with DDGS(timeout=10) as ddgs:
+            q = f"{name} {location} restaurant reviews zomato google"
+            for r in ddgs.text(q, max_results=6, backend="lite"):
+                url = r.get("href") or ""
+                title = r.get("title") or ""
+                body = r.get("body") or ""
+                if body:
+                    snippets.append(f"Title: {title}\nURL: {url}\nSnippet: {body}")
+                if url.startswith("http") and url not in sources:
+                    sources.append(url)
+        used_web = bool(snippets)
+    except Exception:
+        used_web = False
 
-    context_text = "\n\n---\n\n".join(snippets)
-    prompt = f"""
+    if used_web:
+        context_text = "\n\n---\n\n".join(snippets)
+        prompt = f"""
 You are a restaurant review analyst. Use ONLY the web search snippets below.
 Target restaurant: {name}
 Target location: {location}
@@ -168,14 +168,28 @@ STRICT RULES:
 1. If the snippets do NOT clearly match this restaurant at this location, set found=false and set message="Restaurant not found. Please copy and paste the exact restaurant name from Google Maps or Google Search."
 2. If found=true, summarize ONLY facts and review themes present in the snippets. Never invent fake quotes or ratings.
 3. Provide 4 to 6 distinct theme insights with a 1-word theme (e.g. food, delivery, service, price, ambiance, hygiene), label ('positive', 'neutral', or 'negative'), score (1-5), and a 1-sentence summary.
-4. Provide 2 to 3 short, actionable improvement suggestions based on recurring complaints (or general growth tips if mostly positive).
+4. Provide 2 to 3 short, actionable improvement suggestions based on recurring complaints.
 """
+    else:
+        prompt = f"""
+You are a restaurant review analyst. Live web search is temporarily rate-limited on this cloud host.
+Analyze this restaurant ONLY if you are confident it actually exists at this location:
+Target restaurant: {name}
+Target location: {location}
+
+STRICT RULES:
+1. If you are NOT confident this exact restaurant exists at this location, set found=false and set message="Restaurant not found (and live web search was rate-limited). Please copy and paste the exact restaurant name from Google Maps or Google Search."
+2. If found=true, mention at the end of general_info: "(Generated from model knowledge because live web search is rate-limited on this cloud host.)"
+3. Do NOT fabricate exact star ratings if unsure (use "Not listed").
+4. Provide 4 to 5 realistic theme insights with a 1-word theme, label ('positive', 'neutral', or 'negative'), score (1-5), and a concise summary.
+5. Provide 2 to 3 short, actionable improvement suggestions.
+"""
+
     report = call_gemini_with_fallback(prompt, RestaurantReport)
-    report.sources = sources if report.found else []
+    report.sources = sources if (report.found and used_web) else []
     if not report.found and not report.message:
         report.message = "Restaurant not found. Please copy and paste the exact restaurant name from Google Maps or Google Search."
     return report.model_dump()
-
 
 # --- SQLite Helpers ---
 def init_db():
